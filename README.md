@@ -114,4 +114,4 @@ MIT. Third-party dependencies and models retain their own licenses. See [LICENSE
 
 ## Development tracking
 
-See [ROADMAP.md](ROADMAP.md) for milestones and [GitHub Actions](actions) for automated checks. Hardware validation remains separate from offline testing.
+See [ROADMAP.md](ROADMAP.md) for milestones and [GitHub Actions](https://github.com/SaschaSch1984/nest84-voice-satellite/actions) for automated checks. Hardware validation remains separate from offline testing.
