@@ -6,3 +6,5 @@ __pycache__/
 *.log
 *.pyc
 models/
+hardware-test-*.json
+hardware-report*.json

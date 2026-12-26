@@ -1,0 +1,14 @@
+edition,qty,part,reference,required,notes
+both,1,Raspberry Pi 4 Model B,existing,yes,Pi 2 or Zero 2 W alternatives
+both,1,microSD 16 GB or greater,generic,yes,Raspberry Pi OS Lite Python 3.10+
+both,1,board-appropriate USB power supply,official Raspberry Pi supply,yes,Pi 4 5V 3A USB-C; Pi 2 or Zero 2 W 5V 2.5A micro USB
+both,1,Mini USB microphone,Adafruit 3367,yes,USB audio Linux compatible
+USB,1,Mini USB active speaker,Adafruit 3369,yes,USB audio and power; not power-only
+USB,1,short USB-A extension,generic,optional,mic placement
+USB,1,USB OTG hub,generic,only Zero 2 W,may need separate power without backfeed
+Bastel,1,40-pin header,2x20 2.54mm,if unpopulated,for Zero 2 W only when needed
+Bastel,1,micro USB OTG host adapter,generic,only Zero 2 W,use data port
+Bastel,1,MAX98357A I2S mono amp,Adafruit 3006,yes,5V VIN from Pi subject to power budget
+Bastel,1,8 ohm passive speaker >=2W,36-40mm nominal,yes,verify physical dimensions
+Bastel,1,insulated wire/heat shrink/headers,generic,yes,solder only when unplugged
+both,1,mounting plate and enclosure,custom PETG,optional,design after actual fit/thermal tests

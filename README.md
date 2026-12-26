@@ -4,7 +4,7 @@
 
 A small open-source DIY project from NEST84 for reusing Raspberry Pi hardware instead of buying another proprietary smart speaker. The satellite records speech only after a deliberate user action and sends it to a self-hosted voice server. No cloud account is required for the local backend.
 
-**Status: v0.1.0 — early software prototype, looking for hardware testers.** The echo transport and validation tests pass in a Linux software environment. Real Pi/audio hardware, the optional AI pipeline and 3D-printed enclosure are not yet validated. No wake-word detection or always-on microphone is implemented.
+**Status: v0.2.0 — hardware-test software preview.** The original Raspberry Pi echo/AI client now has deliberate local and remote echo diagnostics, aggregate audio metrics, software playback attenuation, and two documented hardware editions. Physical hardware, I²S configuration, enclosure fit and the optional AI pipeline are not yet validated by NEST84. No wake-word or always-on microphone is implemented.
 
 ## Architecture
 
@@ -22,6 +22,16 @@ USB microphone -> Raspberry Pi (ALSA / Python)
                      |
                  Pi speaker
 ```
+
+## Hardware editions
+
+Choose one build; both use the same ALSA client and the same server.
+
+- **USB Edition:** existing Pi 4/2, USB microphone and USB active speaker. No soldering.
+- **Löt-Bastel-Edition:** existing 40-pin Pi or compact Zero 2 W, USB mini microphone, soldered MAX98357A I²S amplifier and 8 Ω passive speaker. Only one USB audio device; I²S output configuration is manual and not yet tested on our hardware.
+- [Complete hardware list, wiring, power and size targets](docs/HARDWARE.md)
+- [Machine-readable bill of materials](hardware/bom.csv)
+- [Hardware acceptance checklist and report procedure](docs/HARDWARE_TEST.md)
 
 ## Quick start (echo mode)
 
@@ -42,6 +52,13 @@ arecord -l
 aplay -l
 ```
 
+Run the new local loopback first. It requires the exact confirmation `TEST`, records once, plays back at reduced software gain and optionally saves a metrics-only JSON report. Nothing is sent to a server without an explicit `--url`.
+
+```bash
+python3 satellite.py hardware-test --seconds 5 --volume-percent 10 --report hardware-test-local.json
+```
+For a trusted echo server, use `--url http://127.0.0.1:8080` with a local server or SSH tunnel. The test verifies an identical WAV reply and measures round-trip time. A non-echo AI server is not appropriate for this test.
+
 Open two terminals on one Linux machine for the simplest hardware test.
 
 ```bash
@@ -52,7 +69,7 @@ python3 satellite.py server --mode echo
 python3 satellite.py client --seconds 5
 ```
 
-Press Enter to record for five seconds. The returned WAV is played back; type q to exit. If ALSA cannot choose your hardware, use `--capture plughw:1,0 --playback plughw:2,0` with the actual card/device IDs from ALSA. These IDs are examples, not assumptions.
+Press Enter to record for five seconds. The returned WAV is played back at 50% software amplitude by default; adjust with `--volume-percent 10` for the soldered amp. Type q to exit. If ALSA cannot choose your hardware, use `--capture plughw:1,0 --playback plughw:2,0` with the actual card/device IDs from ALSA. These IDs are examples, not assumptions.
 
 ### Separate Pi and server (recommended)
 
@@ -87,7 +104,9 @@ Then run the same client. The server uses its cached Whisper model (no automatic
 - [x] HTTP WAV echo server; token authentication and input validation.
 - [x] Offline self-test: valid/malformed/truncated WAV, URL checks, HTTP echo and authentication.
 - [x] Optional faster-whisper / Ollama / eSpeak NG adapter (needs integration testing).
-- [ ] Hardware tests on Pi 2 and Pi 4; measure latency and idle RAM.
+- [x] Local/remote hardware diagnostics, audio level/clipping, explicit consent, no raw-audio reports, software volume control.
+- [x] Hardware BOM for USB and soldered I²S output; physical validation pending.
+- [ ] Real Pi 2/Pi 4/Zero 2 W hardware tests, power/thermal/latency measurements.
 - [ ] GPIO push button, physical microphone mute and status LED.
 - [ ] Printable hexagonal enclosure with editable CAD and parts list.
 - [ ] Optional local wake-word with clear recording indicator.
@@ -106,7 +125,7 @@ This repository began in December 2026 as a new prototype. We do not yet have ev
 
 ## Deutsch
 
-NEST84 Voice Satellite ist ein offenes DIY-Projekt für einen günstigen Sprachsatelliten aus einem vorhandenen Raspberry Pi, einem Mikrofon und einem Lautsprecher. Die Aufnahme erfolgt zunächst bewusst per Eingabetaste. Ein eigener Linux-Server übernimmt optional Spracherkennung, lokale KI und Sprachausgabe. Die erste Version bietet einen Echo-Test; echte Hardware- und Modelltests sowie ein druckbares Gehäuse sind die nächsten Schritte.
+NEST84 Voice Satellite ist ein offenes DIY-Projekt für einen günstigen Sprachsatelliten aus einem vorhandenen Raspberry Pi, einem Mikrofon und einem Lautsprecher. Die Aufnahme erfolgt zunächst bewusst per Eingabetaste. Ein eigener Linux-Server übernimmt optional Spracherkennung, lokale KI und Sprachausgabe. Version 0.2 liefert zusätzlich einen bewussten Mikrofon-/Lautsprecher-Test, Pegel- und Echo-Rundlaufmessung sowie Stücklisten für zwei Hardware-Editionen. Echte Hardware-/Modelltests und ein druckbares Gehäuse sind die nächsten Schritte.
 
 ## License
 

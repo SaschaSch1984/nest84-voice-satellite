@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""NEST84 Voice Satellite v0.1.0: manual capture, local relay and optional AI."""
+"""NEST84 Voice Satellite v0.2.0: manual capture, local relay, hardware diagnostics and optional AI."""
 import argparse
+import array
+import math
+import platform
+import sys
+import time
 import hmac
 import io
 import json
@@ -17,7 +22,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MAX_AUDIO = 4_000_000
 MAX_SECONDS = 15
 TOKEN_ENV = "NEST84_VOICE_TOKEN"
@@ -186,38 +191,203 @@ def serve(args):
         server.serve_forever()
 
 
-def client(args):
+def validate_duration(seconds):
+    if not 1 <= seconds <= MAX_SECONDS:
+        raise ValueError(f"Recording duration must be 1-{MAX_SECONDS} seconds")
+
+
+def record_wav(target, capture, seconds):
+    """Only callers that have obtained explicit user confirmation may invoke this."""
+    validate_duration(seconds)
+    subprocess.run(["arecord", "-q", "-D", capture, "-t", "wav",
+                    "-f", "S16_LE", "-c", "1", "-r", "16000",
+                    "-d", str(seconds), str(target)],
+                   check=True, timeout=seconds + 10)
+    with target.open("rb") as source:
+        return validate_wav(source.read(MAX_AUDIO + 1), recording=True)
+
+
+def validate_volume(percent):
+    if not 1 <= percent <= 100:
+        raise ValueError("Playback volume must be 1-100 percent")
+
+
+def attenuate_wav(data, percent):
+    """Apply software attenuation, including to I2S amps without mixer controls."""
+    validate_volume(percent)
+    validate_wav(data)
+    if percent == 100:
+        return data
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        params = wav.getparams()
+        samples = array.array("h")
+        samples.frombytes(wav.readframes(wav.getnframes()))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for i, sample in enumerate(samples):
+        samples[i] = round(sample * percent / 100)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams(params)
+        wav.writeframes(samples.tobytes())
+    return validate_wav(output.getvalue())
+
+
+def play_wav(target, data, playback, volume_percent):
+    target.write_bytes(attenuate_wav(data, volume_percent))
+    subprocess.run(["aplay", "-q", "-D", playback, str(target)],
+                   check=True, timeout=100)
+
+
+def client_destination(args):
     url = voice_url(args.url, args.allow_insecure_lan)
     token = os.environ.get(TOKEN_ENV, "")
     if urllib.parse.urlsplit(args.url).hostname not in LOOPBACK and not token:
         raise ValueError(f"Set {TOKEN_ENV} for a remote server")
-    if not 1 <= args.seconds <= MAX_SECONDS:
-        raise ValueError(f"Recording duration must be 1-{MAX_SECONDS} seconds")
+    return url, token
+
+
+def client(args):
+    url, token = client_destination(args)
+    validate_duration(args.seconds)
+    validate_volume(args.volume_percent)
     while True:
-        if input("Enter = record, q = quit: ").strip().lower() == "q":
+        action = input("Enter = record, q = quit: ").strip().lower()
+        if action == "q":
             return
+        if action:
+            print("Press Enter to confirm a recording, or q to quit.")
+            continue
         with tempfile.TemporaryDirectory(prefix="nest84-mic-") as directory:
             source = Path(directory) / "input.wav"
             target = Path(directory) / "reply.wav"
             print(f"Recording for {args.seconds}s...", flush=True)
-            subprocess.run(["arecord", "-q", "-D", args.capture, "-t", "wav",
-                            "-f", "S16_LE", "-c", "1", "-r", "16000",
-                            "-d", str(args.seconds), str(source)],
-                           check=True, timeout=args.seconds + 10)
+            audio = record_wav(source, args.capture, args.seconds)
             print("Processing...", flush=True)
-            audio = validate_wav(source.read_bytes(), recording=True)
-            target.write_bytes(validate_wav(request(url, audio, "audio/wav", token)))
-            print("Playing response...", flush=True)
-            subprocess.run(["aplay", "-q", "-D", args.playback, str(target)],
-                           check=True, timeout=100)
+            before = time.monotonic()
+            reply = request(url, audio, "audio/wav", token)
+            print(f"Playing response (server round trip: {time.monotonic() - before:.2f}s)...", flush=True)
+            play_wav(target, reply, args.playback, args.volume_percent)
         if args.once:
             return
 
 
+def audio_metrics(data):
+    """Read aggregate PCM metrics, not speech, and keep no sample in the report."""
+    validate_wav(data, recording=True)
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        rate, frames = wav.getframerate(), wav.getnframes()
+        samples = array.array("h")
+        samples.frombytes(wav.readframes(frames))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    peak = max(abs(n) for n in samples)
+    rms = math.sqrt(sum(n * n for n in samples) / len(samples))
+    def dbfs(level):
+        return round(20 * math.log10(level / 32768), 1) if level else None
+    clipped = sum(1 for n in samples if abs(n) >= 32767)
+    return {
+        "sample_rate_hz": rate,
+        "duration_seconds": round(frames / rate, 3),
+        "peak_dbfs": dbfs(peak),
+        "rms_dbfs": dbfs(rms),
+        "clipped_fraction": round(clipped / len(samples), 6),
+        "silent": peak == 0,
+    }
+
+
+def hardware_report(metrics, capture_ms, echo_ms, playback_ms, heard, volume_percent):
+    return {
+        "version": VERSION,
+        "metrics": metrics,
+        "capture_ms": capture_ms,
+        "echo_round_trip_ms": echo_ms,
+        "playback_ms": playback_ms,
+        "playback_volume_percent": volume_percent,
+        "audible_by_operator": heard,
+        "mode": "local-loopback" if echo_ms is None else "remote-echo",
+        "platform": platform.system(),
+        "machine": platform.machine(),
+    }
+
+
+def hardware_test(args):
+    """Single deliberate test; use local loopback by default, not a network."""
+    validate_duration(args.seconds)
+    validate_volume(args.volume_percent)
+    if not shutil.which("arecord") or not shutil.which("aplay"):
+        raise ValueError("Install alsa-utils before running a hardware test")
+    destination = client_destination(args) if args.url else None
+    if args.report and Path(args.report).exists():
+        raise ValueError("Choose a new report filename (existing reports are never overwritten)")
+    print("Set speaker volume LOW first. Speak a short, non-personal test phrase.")
+    print("Recording is temporary; the JSON report contains metrics only.")
+    if destination:
+        print("REMOTE ECHO: this recording will be sent to your configured server.")
+        print("Use an echo server you control, preferably through an SSH tunnel.")
+    else:
+        print("LOCAL LOOPBACK: no audio will be sent over the network.")
+    if input("Type TEST to confirm one microphone recording, anything else cancels: ").strip() != "TEST":
+        print("Cancelled. Microphone was not opened.")
+        return 0
+    with tempfile.TemporaryDirectory(prefix="nest84-hardware-") as directory:
+        source, target = Path(directory) / "input.wav", Path(directory) / "reply.wav"
+        print(f"Recording for {args.seconds}s...", flush=True)
+        started = time.monotonic()
+        audio = record_wav(source, args.capture, args.seconds)
+        capture_ms = round((time.monotonic() - started) * 1000)
+        metrics = audio_metrics(audio)
+        reply, echo_ms = audio, None
+        if destination:
+            print("Checking echo round trip...", flush=True)
+            started = time.monotonic()
+            reply = validate_wav(request(destination[0], audio, "audio/wav", destination[1]))
+            echo_ms = round((time.monotonic() - started) * 1000)
+            if reply != audio:
+                raise ValueError("Server response differs from the recording; use echo mode")
+        print("Playing test recording...", flush=True)
+        started = time.monotonic()
+        play_wav(target, reply, args.playback, args.volume_percent)
+        playback_ms = round((time.monotonic() - started) * 1000)
+    answer = input("Was the recording clearly audible? [y/n/unknown]: ").strip().lower()
+    heard = True if answer in {"y", "yes", "j", "ja"} else False if answer in {"n", "no", "nein"} else None
+    report = hardware_report(metrics, capture_ms, echo_ms, playback_ms, heard, args.volume_percent)
+    print(json.dumps(report, indent=2))
+    if metrics["silent"]:
+        print("Warning: digital silence. Check microphone selection and gain.")
+    elif metrics["rms_dbfs"] is not None and metrics["rms_dbfs"] < -45:
+        print("Hint: quiet signal. Check capture volume and speak closer.")
+    if metrics["clipped_fraction"] > 0.001:
+        print("Warning: clipping. Lower capture gain or increase distance.")
+    if args.report:
+        with Path(args.report).open("x", encoding="utf-8") as file:
+            json.dump(report, file, indent=2)
+            file.write("\n")
+        print(f"Report written to {args.report}; review before sharing it.")
+    return 0 if heard is True and not metrics["silent"] else 1
+
+
 def doctor():
+    print(f"NEST84 Voice Satellite {VERSION} | Python {platform.python_version()} | {platform.machine()}")
+    model = Path("/proc/device-tree/model")
+    if model.is_file():
+        try:
+            print("Board:", model.read_bytes().rstrip(b"\x00").decode("utf-8", errors="replace"))
+        except OSError:
+            pass
     for tool in ("arecord", "aplay", "espeak-ng", "ollama"):
         print(f"{tool}: {shutil.which(tool) or 'not installed'}")
-    print("Capture devices: arecord -l | Playback devices: aplay -l")
+    for tool, title in (("arecord", "Capture"), ("aplay", "Playback")):
+        print(f"\n{title} devices:", flush=True)
+        if shutil.which(tool):
+            result = subprocess.run([tool, "-l"], timeout=10)
+            if result.returncode:
+                print(f"{tool} did not list a hardware device")
+        else:
+            print("Install alsa-utils (Debian/Raspberry Pi OS).")
+    print("Doctor does not open the microphone or contact a server.")
 
 
 def selftest():
@@ -279,6 +449,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor")
     commands.add_parser("selftest")
+    hardware = commands.add_parser("hardware-test", help="explicit local or echo-server microphone/speaker test")
+    hardware.add_argument("--capture", default="default")
+    hardware.add_argument("--playback", default="default")
+    hardware.add_argument("--seconds", type=int, default=5)
+    hardware.add_argument("--volume-percent", type=int, default=25)
+    hardware.add_argument("--url", help="optional echo server origin (local loopback is the default)")
+    hardware.add_argument("--allow-insecure-lan", action="store_true")
+    hardware.add_argument("--report", help="optional new JSON report filename (no audio)")
     server = commands.add_parser("server")
     server.add_argument("--bind", default="127.0.0.1")
     server.add_argument("--port", type=int, default=8080)
@@ -291,6 +469,7 @@ def main():
     mic = commands.add_parser("client")
     mic.add_argument("--url", default="http://127.0.0.1:8080")
     mic.add_argument("--seconds", type=int, default=5)
+    mic.add_argument("--volume-percent", type=int, default=50)
     mic.add_argument("--capture", default="default")
     mic.add_argument("--playback", default="default")
     mic.add_argument("--once", action="store_true")
@@ -299,6 +478,8 @@ def main():
     try:
         if args.command == "doctor":
             doctor()
+        elif args.command == "hardware-test":
+            return hardware_test(args)
         elif args.command == "selftest":
             return selftest()
         elif args.command == "server":
