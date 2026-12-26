@@ -111,3 +111,7 @@ NEST84 Voice Satellite ist ein offenes DIY-Projekt für einen günstigen Sprachs
 ## License
 
 MIT. Third-party dependencies and models retain their own licenses. See [LICENSE](LICENSE).
+
+## Development tracking
+
+See [ROADMAP.md](ROADMAP.md) for milestones and [GitHub Actions](actions) for automated checks. Hardware validation remains separate from offline testing.
